@@ -1,0 +1,338 @@
+<script>
+        window.addEventListener('load', () => {
+
+            if (!/Mobi|Android/i.test(navigator.userAgent)) {
+                document.getElementById('desktop-blocker').style.display = 'flex';
+                return;
+            }
+
+            const canvas = document.getElementById('game-canvas');
+            const ctx = canvas.getContext('2d');
+
+            const pregameUI = document.getElementById('pregame-ui');
+            const gameOverUI = document.getElementById('game-over-ui');
+            const scoreDisplay = document.getElementById('score-display');
+            const highscoreDisplay = document.getElementById('highscore-display');
+
+            const startButton = document.getElementById('start-button');
+            const restartButton = document.getElementById('restart-button');
+
+            const finalScoreEl = document.getElementById('final-score');
+            const finalHighScoreEl = document.getElementById('final-high-score');
+            
+            let audioCtx;
+            let gameState = 'menu';
+            let score = 0;
+            let highScore = localStorage.getItem('tapToFlyHighScore') || 0;
+            
+            let player, obstacles, frameCount;
+            let customAssets = {
+                player: null,
+                obstacle: null,
+                sound: null,
+                background: null
+            };
+            let colors = {
+                background: '#70c5ce',
+                obstacle: '#4CAF50'
+            };
+
+            const PLAYER_WIDTH = 50;
+            const PLAYER_HEIGHT = 50;
+            const GRAVITY = 0.3;
+            const JUMP_STRENGTH = 7;
+            const OBSTACLE_WIDTH = 80;
+            const OBSTACLE_GAP = 200;
+            const OBSTACLE_SPEED = 4;
+            const OBSTACLE_SPAWN_RATE = 100;
+
+            // --- Asset Handling ---
+            function handleFileUpload(event, type, statusElId) {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                const objectURL = URL.createObjectURL(file);
+                const statusEl = document.getElementById(statusElId);
+                const previewElId = type + '-preview'; 
+                const previewEl = document.getElementById(previewElId);
+
+                if (type === 'sound') {
+                    customAssets.sound = new Audio(objectURL);
+                    statusEl.textContent = 'Sound Loaded!';
+                    statusEl.style.color = '#4CAF50';
+                } else {
+                    const img = new Image();
+                    img.onload = () => {
+                        customAssets[type] = img;
+                        statusEl.textContent = 'Loaded!';
+                        statusEl.style.color = '#4CAF50';
+                        if (previewEl) {
+                            previewEl.src = objectURL;
+                            previewEl.style.display = 'inline-block';
+                        }
+                    };
+                    img.onerror = () => {
+                        statusEl.textContent = 'Error! Invalid img.';
+                        statusEl.style.color = '#FF5252';
+                        if (previewEl) {
+                            previewEl.style.display = 'none';
+                        }
+                    };
+                    img.src = objectURL;
+                }
+            }
+
+            document.getElementById('player-upload').addEventListener('change', (e) => handleFileUpload(e, 'player', 'player-status'));
+            document.getElementById('obstacle-upload').addEventListener('change', (e) => handleFileUpload(e, 'obstacle', 'obstacle-status'));
+            document.getElementById('sound-upload').addEventListener('change', (e) => handleFileUpload(e, 'sound', 'sound-status'));
+            document.getElementById('bg-upload').addEventListener('change', (e) => handleFileUpload(e, 'background', 'bg-status'));
+
+            const bgColorInput = document.getElementById('bg-color');
+            const obstacleColorInput = document.getElementById('obstacle-color');
+            const bgColorLabel = document.getElementById('bg-color-label');
+            const obstacleColorLabel = document.getElementById('obstacle-color-label');
+
+            bgColorInput.addEventListener('input', (e) => {
+                colors.background = e.target.value;
+                // *** FIX *** Corrected typo from 'e.targe.value'
+                bgColorLabel.style.backgroundColor = e.target.value;
+                canvas.style.backgroundColor = e.target.value;
+            });
+            obstacleColorInput.addEventListener('input', (e) => {
+                colors.obstacle = e.target.value;
+                obstacleColorLabel.style.backgroundColor = e.target.value;
+            });
+
+            // --- Sound ---
+            function initAudioContext() {
+                if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+            }
+            
+            function playDefaultPop() {
+                if (!audioCtx || audioCtx.state === 'suspended') {
+                    audioCtx?.resume(); 
+                    return;
+                }
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                oscillator.type = 'triangle';
+                oscillator.frequency.setValueAtTime(440, audioCtx.currentTime);
+                gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+                oscillator.start(audioCtx.currentTime);
+                oscillator.stop(audioCtx.currentTime + 0.1);
+            }
+
+            function playCrashSound() {
+                if (customAssets.sound) {
+                    customAssets.sound.currentTime = 0;
+                    customAssets.sound.play().catch(e => console.error("Error playing custom sound:", e));
+                } else {
+                    playDefaultPop();
+                }
+            }
+            
+            // --- Game Logic ---
+            function resetGame() {
+                canvas.width = window.innerWidth;
+                canvas.height = window.innerHeight;
+                canvas.style.backgroundColor = colors.background;
+
+                player = {
+                    x: canvas.width / 4,
+                    y: canvas.height / 2,
+                    width: PLAYER_WIDTH,
+                    height: PLAYER_HEIGHT,
+                    velocityY: 0
+                };
+                obstacles = [];
+                score = 0;
+                frameCount = 0;
+                highscoreDisplay.textContent = HS: ${highScore};
+            }
+
+            function startGame() {
+                initAudioContext();
+                resetGame();
+                gameState = 'playing';
+                
+                pregameUI.style.display = 'none';
+                gameOverUI.style.display = 'none';
+                
+                scoreDisplay.style.display = 'block';
+                highscoreDisplay.style.display = 'block';
+                scoreDisplay.textContent = score;
+
+                gameLoop();
+            }
+
+            function playerJump() {
+                if (gameState === 'playing') {
+                    player.velocityY = -JUMP_STRENGTH;
+                }
+            }
+
+            function gameOver() {
+                if (gameState === 'gameover') return;
+                
+                gameState = 'gameover';
+                playCrashSound();
+                if (navigator.vibrate) {
+                    // *** FIX *** Corrected typo from 'vvibrate'
+                    navigator.vibrate(200);
+                }
+
+                if (score > highScore) {
+                    highScore = score;
+                    localStorage.setItem('tapToFlyHighScore', highScore);
+                }
+
+                finalScoreEl.textContent = score;
+                finalHighScoreEl.textContent = highScore;
+                gameOverUI.style.display = 'flex';
+                
+                scoreDisplay.style.display = 'none';
+                highscoreDisplay.style.display = 'none';
+            }
+
+            // *** FIX *** This entire function was missing.
+            // It handles everything related to the obstacles.
+            function updateAndDrawObstacles() {
+                // Spawn new obstacles
+                if (frameCount % OBSTACLE_SPAWN_RATE === 0) {
+                    const gapY = Math.random() * (canvas.height - OBSTACLE_GAP - 150) + 75;
+                    // Top obstacle
+                    obstacles.push({
+                        x: canvas.width,
+                        y: 0,
+                        width: OBSTACLE_WIDTH,
+                        height: gapY,
+                        scored: false
+                    });
+                    // Bottom obstacle
+                    obstacles.push({
+                        x: canvas.width,
+                        y: gapY + OBSTACLE_GAP,
+                        width: OBSTACLE_WIDTH,
+                        height: canvas.height - gapY - OBSTACLE_GAP,
+                        scored: false
+                    });
+                }
+
+                // Move and draw obstacles
+                for (let i = obstacles.length - 1; i >= 0; i--) {
+                    let o = obstacles[i];
+                    o.x -= OBSTACLE_SPEED;
+
+                    // Draw
+                    if (customAssets.obstacle) {
+                        ctx.drawImage(customAssets.obstacle, o.x, o.y, o.width, o.height);
+                    } else {
+                        ctx.fillStyle = colors.obstacle;
+                        ctx.fillRect(o.x, o.y, o.width, o.height);
+                    }
+
+                    // Collision detection
+                    if (player.x < o.x + o.width &&
+                        player.x + player.width > o.x &&
+                        player.y < o.y + o.height &&
+                        player.y + player.height > o.y) {
+                        gameOver();
+                    }
+
+                    // Scoring
+                    if (!o.scored && o.x + o.width < player.x) {
+                        // We check only one of the pairs (e.g., the top one)
+                        // to score 1 point per pair of pipes passed.
+                        if (o.y === 0) {
+                            score++;
+                            scoreDisplay.textContent = score;
+                        }
+                        o.scored = true;
+                    }
+
+                    // Remove off-screen obstacles
+                    if (o.x + o.width < 0) {
+                        obstacles.splice(i, 1);
+                    }
+                }
+            }
+
+            function gameLoop() {
+                if (gameState !== 'playing') return;
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                // Draw background
+                if (customAssets.background) {
+                    const bgWidth = customAssets.background.width;
+                    const bgHeight = customAssets.background.height;
+                    const aspect = bgWidth / bgHeight;
+                    const drawHeight = canvas.height;
+                    const drawWidth = drawHeight * aspect;
+                    
+                    let x = -( (frameCount * (OBSTACLE_SPEED / 4)) % drawWidth );
+                    
+                    ctx.drawImage(customAssets.background, x, 0, drawWidth, drawHeight);
+                    ctx.drawImage(customAssets.background, x + drawWidth, 0, drawWidth, drawHeight);
+                }
+
+                // *** FIX *** This function call is required to make obstacles appear.
+                updateAndDrawObstacles();
+
+                // Player physics
+                player.velocityY += GRAVITY;
+                player.y += player.velocityY;
+
+                // Ground collision
+                if (player.y + player.height > canvas.height) {
+                    player.y = canvas.height - player.height;
+                    gameOver();
+                }
+                // Ceiling collision
+                if (player.y < 0) {
+                    player.y = 0;
+                    player.velocityY = 0;
+                }
+
+                // Draw player
+                if (customAssets.player) {
+                    ctx.save();
+                    ctx.translate(player.x + player.width / 2, player.y + player.height / 2);
+                    let rotation = Math.max(-Math.PI / 6, Math.min(Math.PI / 6, player.velocityY * 0.05));
+                    ctx.rotate(rotation);
+                    ctx.drawImage(customAssets.player, -player.width / 2, -player.height / 2, player.width, player.height);
+                    ctx.restore();
+                } else {
+                    // *** FIX *** This block was incomplete ('ctx.fillSty').
+                    // It now draws a default player if no image is provided.
+                    ctx.fillStyle = '#ffc600';
+                    ctx.fillRect(player.x, player.y, player.width, player.height);
+                }
+
+                frameCount++;
+                requestAnimationFrame(gameLoop);
+            }
+
+            // --- Event Listeners ---
+            startButton.addEventListener('click', startGame);
+            restartButton.addEventListener('click', startGame);
+            window.addEventListener('pointerdown', playerJump);
+            window.addEventListener('keydown', (e) => {
+                if (e.code === 'Space') playerJump();
+            });
+
+            window.addEventListener('resize', () => {
+                if(gameState !== 'menu') {
+                    // Simple handler: end the game on resize to avoid weird scaling issues.
+                    resetGame(); 
+                    gameOver();
+                }
+            });
+
+        });
+    </script>
